@@ -157,7 +157,10 @@ final class FileTable: NSTableView {
         // Beside a sidebar it leaves a blank panel. Plain draws the rows.
         style = .plain
         setDraggingSourceOperationMask([.copy, .move], forLocal: true)
-        setDraggingSourceOperationMask([.copy, .move], forLocal: false)
+        // .generic is what VLC's drop view requires in the source mask before it
+        // will accept a drag (VLCVoutView.draggingEntered). Finder/Terminal still
+        // prefer copy/move over it.
+        setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
         registerForDraggedTypes([.fileURL])
 
         addColumn(title: "Name", width: 300)
@@ -706,8 +709,9 @@ extension FileTable {
     ) -> NSDragOperation {
         let copying = NSEvent.modifierFlags.contains(.option)
         if context == .outsideApplication {
-            // Terminal takes a copy of the path. Finder may move.
-            return copying ? .copy : [.copy, .move]
+            // Terminal takes a copy of the path. Finder may move. VLC only
+            // accepts a source that offers .generic, so include it always.
+            return copying ? [.copy, .generic] : [.copy, .move, .generic]
         }
         return copying ? .copy : .move
     }
@@ -851,7 +855,12 @@ extension FileTable: NSTableViewDataSource, NSTableViewDelegate {
         didDrag = true
         cancelPendingRename()
         let urls = rowIndexes.compactMap { $0 < items.count ? items[$0].url : nil }
-        session.draggingPasteboard.setString(ShellPath.join(urls), forType: .string)
+        let pasteboard = session.draggingPasteboard
+        pasteboard.setString(ShellPath.join(urls), forType: .string)
+        // VLC 3.0 only reads the legacy NSFilenamesPboardType (a plist array of
+        // POSIX paths), not public.file-url. Add it so old-style drop targets
+        // see the files; file-URL and terminal-string behaviour is unchanged.
+        pasteboard.setPropertyList(urls.map { $0.path }, forType: NSPasteboard.PasteboardType("NSFilenamesPboardType"))
     }
 
     func tableView(
