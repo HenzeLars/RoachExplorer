@@ -30,11 +30,10 @@ enum Format {
         return bytes == 1 ? "\(number) byte" : "\(number) bytes"
     }
 
-    /// Today: "10:41". Yesterday: "yesterday". This year: "Nov 3". Older: "Nov 3, 2023".
+    /// Today: "10:41". This year: "Nov 3". Older: "Nov 3, 2023".
     static func date(_ date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return time.string(from: date) }
-        if calendar.isDateInYesterday(date) { return "yesterday" }
         if calendar.component(.year, from: date) == calendar.component(.year, from: Date()) {
             return monthDay.string(from: date)
         }
