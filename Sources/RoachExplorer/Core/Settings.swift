@@ -7,17 +7,23 @@ struct Settings: Codable {
     var favorites: [String]
     /// Addresses that connected successfully, most recent first. Never a password.
     var recentServers: [String]
+    /// Where a network share came from: the mount point ("/Volumes/nas") to
+    /// the origin URL without credentials ("smb://host/share"). Lets a
+    /// favourite reconnect after a reboot. Never a password.
+    var shareOrigins: [String: String]
 
     init(
         lastPath: String? = nil,
         windowFrame: WindowFrame? = nil,
         favorites: [String] = [],
-        recentServers: [String] = []
+        recentServers: [String] = [],
+        shareOrigins: [String: String] = [:]
     ) {
         self.lastPath = lastPath
         self.windowFrame = windowFrame
         self.favorites = favorites
         self.recentServers = recentServers
+        self.shareOrigins = shareOrigins
     }
 
     init(from decoder: Decoder) throws {
@@ -26,6 +32,7 @@ struct Settings: Codable {
         windowFrame = try container.decodeIfPresent(WindowFrame.self, forKey: .windowFrame)
         favorites = try container.decodeIfPresent([String].self, forKey: .favorites) ?? []
         recentServers = try container.decodeIfPresent([String].self, forKey: .recentServers) ?? []
+        shareOrigins = try container.decodeIfPresent([String: String].self, forKey: .shareOrigins) ?? [:]
     }
 }
 
@@ -183,6 +190,12 @@ enum SettingsStore {
         let normalized = (path as NSString).standardizingPath
         return loadFolderViews().first { $0.path == normalized }?.settings
     }
+}
+
+/// One notification the whole app shares: the favourites changed in one
+/// window, and every other window reloads its sidebar from the settings file.
+extension Notification.Name {
+    static let roachFavoritesChanged = Notification.Name("roachFavoritesChanged")
 }
 
 /// The short list of servers that connected. Pure, so the cap and the

@@ -7,6 +7,9 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     static let preferredWidth: CGFloat = 196
 
     var onNavigate: ((URL) -> Void)?
+    /// A favourite that is not there was clicked. The window decides what
+    /// happens: a network share it knows how to mount gets reconnected.
+    var onNavigateMissing: ((URL) -> Void)?
     /// File URLs dropped on a row. `copying` is Option.
     var onDrop: ((_ urls: [URL], _ destination: URL, _ copying: Bool) -> Void)?
     var onFavoritesChanged: (([String]) -> Void)?
@@ -234,7 +237,8 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let row = table.clickedRow
         guard row >= 0, row < rows.count, let url = rows[row].itemURL else { return }
         if rows[row].isMissing {
-            NSSound.beep()
+            // Not there. The window may know how to bring it back.
+            onNavigateMissing?(url)
             return
         }
         onNavigate?(url)
@@ -319,7 +323,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
         next.append(.header("Favorites"))
         for path in favoritePaths {
             let url = URL(fileURLWithPath: path)
-            let missing = !Self.isFolder(url)
+            let missing = !Volumes.isAvailable(url)
             let title = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
             next.append(.item(title: title, url: url, favorite: true, missing: missing))
         }

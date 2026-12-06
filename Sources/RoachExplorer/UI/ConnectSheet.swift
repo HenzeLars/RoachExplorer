@@ -97,11 +97,20 @@ final class ConnectSheet: NSWindow {
     }
 
     /// Show it as a sheet on `parent`. The second value is the address to
-    /// remember when the mount succeeds.
-    func present(in parent: NSWindow, recent: [String], onConnect: @escaping (URL, String) -> Void) {
+    /// remember when the mount succeeds. `prefill` starts the address line
+    /// filled in, for reconnecting a favourite whose share name is known.
+    func present(
+        in parent: NSWindow,
+        recent: [String],
+        prefill: String = "",
+        onConnect: @escaping (URL, String) -> Void
+    ) {
         hostWindow = parent
         self.onConnect = onConnect
         recentServers = recent
+        if !prefill.isEmpty {
+            addressField.stringValue = prefill
+        }
         parent.beginSheet(self) { _ in }
         makeFirstResponder(addressField)
     }

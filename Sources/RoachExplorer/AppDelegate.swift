@@ -7,6 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
         NSApp.activate(ignoringOtherApps: true)
+        // Shares mounted by Finder or a login item before this app started
+        // are worth remembering too, so a favourite can reconnect to them.
+        ShareOrigins.refresh()
 
         let startPath = ProcessInfo.processInfo.environment["ROACH_START_PATH"].map { URL(fileURLWithPath: $0) }
         openWindow(startingAt: startPath)

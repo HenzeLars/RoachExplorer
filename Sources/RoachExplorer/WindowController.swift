@@ -78,6 +78,8 @@ final class WindowController: NSWindowController, NSWindowDelegate {
     private var mountBaseline: Set<String> = []
     /// The address to remember once an SMB mount actually arrives.
     private var pendingServerAddress: String?
+    /// The favourite path to open once a reconnect mount actually arrives.
+    private var pendingReconnectPath: String?
 
     init(startingURL: URL?) {
         let settings = SettingsStore.load()
@@ -113,6 +115,9 @@ final class WindowController: NSWindowController, NSWindowDelegate {
             self.show(folder: url)
             self.window?.makeFirstResponder(self.fileTable)
         }
+        sidebar.onNavigateMissing = { [weak self] url in
+            self?.reconnect(to: url)
+        }
         sidebar.onDrop = { [weak self] urls, destination, copying in
             self?.startTransfer(sources: urls, kind: copying ? .copy : .move, into: destination)
         }
@@ -130,8 +135,11 @@ final class WindowController: NSWindowController, NSWindowDelegate {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let self, self.waitingForMount,
-                  let url = note.userInfo?["NSWorkspaceVolumeURLKey"] as? URL else { return }
+            guard let self, let url = note.userInfo?["NSWorkspaceVolumeURLKey"] as? URL else { return }
+            // Who mounted it does not matter: the origin is worth remembering.
+            ShareOrigins.refresh()
+            // Navigation only follows a mount this app asked for.
+            guard self.waitingForMount else { return }
             let path = url.standardizedFileURL.path
             guard !self.mountBaseline.contains(path) else { return }
             self.waitingForMount = false
@@ -140,6 +148,12 @@ final class WindowController: NSWindowController, NSWindowDelegate {
             if let pending = self.pendingServerAddress {
                 self.rememberServer(pending)
                 self.pendingServerAddress = nil
+            }
+            ShareOrigins.refresh()
+            if let reconnect = self.pendingReconnectPath {
+                self.pendingReconnectPath = nil
+                self.show(folder: URL(fileURLWithPath: reconnect))
+                return
             }
             self.show(folder: url)
         }
@@ -161,7 +175,15 @@ final class WindowController: NSWindowController, NSWindowDelegate {
             var stored = SettingsStore.load()
             stored.favorites = paths
             SettingsStore.save(stored)
+            // Every other window reloads its sidebar from the same file.
+            NotificationCenter.default.post(name: .roachFavoritesChanged, object: nil)
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(favoritesChanged(_:)),
+            name: .roachFavoritesChanged,
+            object: nil
+        )
 
         // The user changed sort or a column width. Save it shortly, or when leaving.
         fileTable.onViewSettingsChange = { [weak self] in
@@ -344,7 +366,7 @@ final class WindowController: NSWindowController, NSWindowDelegate {
             return override
         }
         if let lastPath = settings.lastPath,
-           fileManager.fileExists(atPath: lastPath) {
+           Volumes.isAvailable(URL(fileURLWithPath: lastPath)) {
             return URL(fileURLWithPath: lastPath)
         }
         return fileManager.homeDirectoryForCurrentUser
@@ -403,10 +425,20 @@ final class WindowController: NSWindowController, NSWindowDelegate {
     /// sheet builds the URL; the system does the mounting and the credential
     /// asking, so nothing sensitive is stored here.
     @objc func connectToServer(_ sender: Any?) {
+        presentConnectSheet(prefill: "")
+    }
+
+    /// The same sheet, with the address line already filled in — a reconnect
+    /// of a favourite starts from the share name it lost.
+    private func connectToServer(_ sender: Any?, prefill: String) {
+        presentConnectSheet(prefill: prefill)
+    }
+
+    private func presentConnectSheet(prefill: String) {
         guard let window else { return }
         let sheet = ConnectSheet()
         let recent = SettingsStore.load().recentServers
-        sheet.present(in: window, recent: recent) { [weak self] url, address in
+        sheet.present(in: window, recent: recent, prefill: prefill) { [weak self] url, address in
             guard let self else { return }
             // Before connecting: a fast mount can beat the notification.
             self.mountBaseline = Set(Volumes.mounted().map { $0.url.standardizedFileURL.path })
@@ -422,6 +454,7 @@ final class WindowController: NSWindowController, NSWindowDelegate {
                     self.waitingForMount = false
                     self.mountTimeout?.cancel()
                     self.rememberServer(address)
+                    ShareOrigins.refresh()
                     self.show(folder: mounted)
                     return
                 }
@@ -429,6 +462,70 @@ final class WindowController: NSWindowController, NSWindowDelegate {
                 self.waitingForMount = true
                 self.scheduleMountTimeout()
             }
+        }
+    }
+
+    /// A favourite whose volume is not mounted. Mount it again when its
+    /// origin is known — the system asks for a password only when it has
+    /// none saved — and open the connect sheet when nothing is remembered.
+    private func reconnect(to missing: URL) {
+        guard window != nil else { return }
+        guard let root = Volumes.volumeRoot(of: missing) else {
+            // Not under /Volumes: a plain missing folder, nothing to mount.
+            NSSound.beep()
+            return
+        }
+        // The volume may be mounted while the folder itself is gone; then
+        // there is nothing to reconnect, only somewhere to land.
+        if Volumes.isAvailable(root) {
+            show(folder: missing)
+            return
+        }
+        let name = root.lastPathComponent
+        let settings = SettingsStore.load()
+        // The recorded origin wins; a remembered address with the same share
+        // name is the fallback for shares mounted before origins existed.
+        let origin = settings.shareOrigins[root.path]
+            ?? settings.shareOrigins.first {
+                ($0.key as NSString).lastPathComponent.caseInsensitiveCompare(name) == .orderedSame
+            }?.value
+        if let origin, let url = URL(string: origin), url.host != nil {
+            attemptReconnect(url: url, to: missing)
+            return
+        }
+        if let address = settings.recentServers.first(where: {
+            ServerAddress.shareName(of: $0) == name.lowercased()
+        }) {
+            let scheme = address.contains("@") || !address.contains(":") ? "smb" : "nfs"
+            if let url = ServerAddress.url(scheme: scheme, address: address) {
+                attemptReconnect(url: url, to: missing)
+                return
+            }
+        }
+        connectToServer(nil, prefill: name)
+    }
+
+    /// Mount again and open `folder` when the volume arrives. Without a
+    /// password in the URL, macOS asks for one itself — and mounts quietly
+    /// when the Keychain already has it.
+    private func attemptReconnect(url: URL, to folder: URL) {
+        mountBaseline = Set(Volumes.mounted().map { $0.url.standardizedFileURL.path })
+        pendingServerAddress = nil
+        pendingReconnectPath = folder.standardizedFileURL.path
+        Volumes.connect(url: url) { [weak self] mounted in
+            guard let self else { return }
+            // A direct mount comes back as a file URL: the volume is there.
+            if let mounted, mounted.scheme?.lowercased() == "file" {
+                self.mountTimeout?.cancel()
+                self.mountTimeout = nil
+                let target = folder.standardizedFileURL
+                self.pendingReconnectPath = nil
+                // The mount may have landed elsewhere when the name was taken.
+                self.show(folder: Volumes.isAvailable(target) ? target : mounted)
+                return
+            }
+            self.waitingForMount = true
+            self.scheduleMountTimeout()
         }
     }
 
@@ -447,6 +544,7 @@ final class WindowController: NSWindowController, NSWindowDelegate {
             guard let self, self.waitingForMount else { return }
             self.waitingForMount = false
             self.pendingServerAddress = nil
+            self.pendingReconnectPath = nil
             // It may have mounted just after the notification was missed.
             if let arrived = Volumes.mounted().first(where: {
                 !self.mountBaseline.contains($0.url.standardizedFileURL.path)
@@ -1309,6 +1407,12 @@ final class WindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func clipboardChanged(_ notification: Notification) {
         refreshCutAppearance()
+    }
+
+    /// The favourites changed in some window. Reload from the file that was
+    /// just written, so every sidebar shows the same list.
+    @objc private func favoritesChanged(_ notification: Notification) {
+        sidebar.setFavorites(SettingsStore.load().favorites)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

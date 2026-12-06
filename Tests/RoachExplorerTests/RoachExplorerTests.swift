@@ -595,3 +595,69 @@ final class NFSArgumentTests: XCTestCase {
         XCTAssertFalse(argument.contains("nfs"))
     }
 }
+
+final class ShareOriginsTests: XCTestCase {
+    func testSMBMountLosesCredentials() {
+        let found = ShareOrigins.parse(
+            "//lars:secret@192.0.2.10/photos on /Volumes/photos (smbfs, nodev, nosuid)"
+        )
+        XCTAssertEqual(found["/Volumes/photos"], "smb://192.0.2.10/photos")
+    }
+
+    func testSMBMountWithoutCredentialsStays() {
+        let found = ShareOrigins.parse(
+            "//192.0.2.10/photos on /Volumes/photos (smbfs, nodev)"
+        )
+        XCTAssertEqual(found["/Volumes/photos"], "smb://192.0.2.10/photos")
+    }
+
+    func testNFSMountBecomesANFSURL() {
+        let found = ShareOrigins.parse(
+            "192.0.2.10:/export/photos on /Volumes/photos (nfs, nodev)"
+        )
+        XCTAssertEqual(found["/Volumes/photos"], "nfs://192.0.2.10/export/photos")
+    }
+
+    func testLocalFilesystemsAreLeftAlone() {
+        let found = ShareOrigins.parse(
+            "/dev/disk3s1s1 on / (apfs, sealed, local)"
+        )
+        XCTAssertTrue(found.isEmpty)
+    }
+
+    func testGarbageIsIgnored() {
+        XCTAssertTrue(ShareOrigins.parse("").isEmpty)
+        XCTAssertTrue(ShareOrigins.parse("not a mount line").isEmpty)
+    }
+}
+
+final class ShareNameTests: XCTestCase {
+    func testSMBAddressYieldsTheShare() {
+        XCTAssertEqual(ServerAddress.shareName(of: "lars@192.0.2.10/photos"), "photos")
+        XCTAssertEqual(ServerAddress.shareName(of: "192.0.2.10/photos"), "photos")
+    }
+
+    func testNFSAddressYieldsTheExport() {
+        XCTAssertEqual(ServerAddress.shareName(of: "192.0.2.10:/export/photos"), "photos")
+    }
+
+    func testHostWithoutPathIsNil() {
+        XCTAssertNil(ServerAddress.shareName(of: "192.0.2.10"))
+        XCTAssertNil(ServerAddress.shareName(of: ""))
+    }
+}
+
+final class VolumeRootTests: XCTestCase {
+    func testDeepPathShortensToTheVolume() {
+        let root = Volumes.volumeRoot(of: URL(fileURLWithPath: "/Volumes/nas/photos/2026"))
+        XCTAssertEqual(root?.path, "/Volumes/nas")
+    }
+
+    func testVolumeRootItselfIsNil() {
+        XCTAssertNil(Volumes.volumeRoot(of: URL(fileURLWithPath: "/Volumes")))
+    }
+
+    func testLocalPathsHaveNoVolumeRoot() {
+        XCTAssertNil(Volumes.volumeRoot(of: URL(fileURLWithPath: "/Users/lars/photos")))
+    }
+}

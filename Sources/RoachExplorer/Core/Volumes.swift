@@ -161,6 +161,30 @@ enum Volumes {
         return privateCandidate
     }
 
+    /// Whether a path can be opened right now. Under /Volumes only a mounted
+    /// volume answers, and the mount list says so without touching the path:
+    /// a favourite whose server is gone must not block on a stat that hangs
+    /// for minutes on a dead share. Elsewhere the file system is asked.
+    static func isAvailable(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix("/Volumes/") else {
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+        }
+        guard let root = volumeRoot(of: url) else { return false }
+        return mounted().contains { $0.url.standardizedFileURL.path == root.path }
+    }
+
+    /// "/Volumes/nas/photos" → "/Volumes/nas". Nil for a path that is not
+    /// under /Volumes, or for /Volumes itself.
+    static func volumeRoot(of url: URL) -> URL? {
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix("/Volumes/") else { return nil }
+        let rest = path.dropFirst("/Volumes/".count)
+        guard let first = rest.split(separator: "/", maxSplits: 1).first else { return nil }
+        return URL(fileURLWithPath: "/Volumes/" + first, isDirectory: true)
+    }
+
     /// Eject a volume or disk image. AppKit does not report why here, so the
     /// check is the honest one: the mount is gone. Unmounting is asynchronous,
     /// so this waits a few seconds before giving up.
@@ -234,5 +258,20 @@ enum ServerAddress {
             }
         }
         return components.url
+    }
+
+    /// The share or export name an address points at: `u@h/nas` → "nas",
+    /// `h:/export` → "export", lowercased. Nil when there is no path part.
+    /// Used to match a remembered address against a favourite's mount name
+    /// when the share's origin was never recorded.
+    static func shareName(of address: String) -> String? {
+        var rest = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let at = rest.firstIndex(of: "@"), !rest[..<at].contains("/") {
+            rest = String(rest[rest.index(after: at)...])
+        }
+        guard let cut = rest.firstIndex(where: { $0 == "/" || $0 == ":" }) else { return nil }
+        let path = String(rest[rest.index(after: cut)...])
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? nil : name.lowercased()
     }
 }
