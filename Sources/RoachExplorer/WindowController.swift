@@ -1423,11 +1423,101 @@ final class WindowController: NSWindowController, NSWindowDelegate {
         fileTable.cutPaths = FileClipboard.shared.cutPaths
     }
 
-    /// F2, Cmd+Return, or the context menu. The stem is selected. The extension is not.
+    /// F2, Cmd+Return, or the context menu. One file is the inline editor,
+    /// where the stem is selected and the extension is not. Several files
+    /// open the bulk rename sheet instead.
     @objc func renameSelection(_ sender: Any?) {
+        let batch = batchRenameCandidates
+        if batch.count > 1, !fileTable.isShowingSearchResults {
+            presentRenameSheet(items: batch)
+            return
+        }
         let row = fileTable.rowForRename
         guard row >= 0 else { return }
         fileTable.beginEditing(row: row, selectingAll: false)
+    }
+
+    /// The selected items that really live in the open folder. Search
+    /// results from elsewhere are left to the single inline editor.
+    private var batchRenameCandidates: [FileItem] {
+        guard let currentURL else { return [] }
+        let dir = currentURL.standardizedFileURL.path
+        return fileTable.selectedItems.filter {
+            $0.url.deletingLastPathComponent().standardizedFileURL.path == dir
+        }
+    }
+
+    private func presentRenameSheet(items: [FileItem]) {
+        guard let window else { return }
+        let sheet = RenameSheet(items: items, folderNames: fileTable.unfilteredItems.map(\.name))
+        sheet.onApply = { [weak self] plans in
+            self?.applyRenames(plans)
+        }
+        sheet.present(in: window)
+    }
+
+    /// Runs the bulk rename. Two phases — first to a temp name, then to the
+    /// final one — so chains (a→b, b→c) and swaps survive. Clashing rows
+    /// never reach here: the sheet leaves them out.
+    private func applyRenames(_ plans: [RenameSheet.Plan]) {
+        guard let currentURL else { return }
+        let dir = currentURL.standardizedFileURL
+        ignoreWatchUntil = Date().addingTimeInterval(0.6)
+
+        var staged: [(temp: URL, original: URL, target: URL)] = []
+        var failure: Error?
+        for (index, plan) in plans.enumerated() {
+            let temp = dir.appendingPathComponent(".roach-rename-\(UUID().uuidString)-\(index)")
+            do {
+                try FileManager.default.moveItem(at: plan.url, to: temp)
+            } catch {
+                failure = error
+                break
+            }
+            staged.append((temp, plan.url, dir.appendingPathComponent(plan.newName)))
+        }
+        if let failure {
+            // Put back what was already staged, then report.
+            for entry in staged {
+                try? FileManager.default.moveItem(at: entry.temp, to: entry.original)
+            }
+            present(failure)
+            refreshAfterRename()
+            return
+        }
+        var secondFailure: Error?
+        for entry in staged {
+            do {
+                try FileManager.default.moveItem(at: entry.temp, to: entry.target)
+            } catch {
+                secondFailure = error
+                break
+            }
+        }
+        if let secondFailure {
+            // Should not happen: targets were checked free. Still, put back
+            // what can be put back rather than leave temp names behind.
+            for entry in staged where FileManager.default.fileExists(atPath: entry.temp.path) {
+                try? FileManager.default.moveItem(at: entry.temp, to: entry.original)
+            }
+            present(secondFailure)
+        }
+        refreshAfterRename(select: staged.map(\.target.lastPathComponent))
+    }
+
+    private func refreshAfterRename(select names: [String] = []) {
+        guard let currentURL else { return }
+        fileTable.items = FileSystem.listItems(in: currentURL)
+        updateStatusBar()
+        let rows = IndexSet(names.compactMap { name in
+            fileTable.items.firstIndex(where: { $0.name == name })
+        })
+        if !rows.isEmpty {
+            fileTable.selectRowIndexes(rows, byExtendingSelection: false)
+            if let last = rows.max() {
+                fileTable.scrollRowToVisible(last)
+            }
+        }
     }
 
     /// False keeps the editor open. A taken name flashes that row instead of an alert.

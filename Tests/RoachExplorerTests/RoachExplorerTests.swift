@@ -661,3 +661,176 @@ final class VolumeRootTests: XCTestCase {
         XCTAssertNil(Volumes.volumeRoot(of: URL(fileURLWithPath: "/Users/lars/photos")))
     }
 }
+
+final class RenameSplitTests: XCTestCase {
+    func testPlainNameSplits() {
+        let parts = RenamePlan.splitName("photo.jpeg")
+        XCTAssertEqual(parts.stem, "photo")
+        XCTAssertEqual(parts.ext, "jpeg")
+    }
+
+    func testOnlyTheLastDotSplits() {
+        let parts = RenamePlan.splitName("a.b.c")
+        XCTAssertEqual(parts.stem, "a.b")
+        XCTAssertEqual(parts.ext, "c")
+    }
+
+    func testLeadingDotStaysInTheStem() {
+        let parts = RenamePlan.splitName(".gitignore")
+        XCTAssertEqual(parts.stem, ".gitignore")
+        XCTAssertEqual(parts.ext, "")
+    }
+
+    func testNameWithoutDotHasNoExtension() {
+        let parts = RenamePlan.splitName("noext")
+        XCTAssertEqual(parts.stem, "noext")
+        XCTAssertEqual(parts.ext, "")
+    }
+
+    func testJoinPutsTheDotBack() {
+        XCTAssertEqual(RenamePlan.joinName(stem: "photo", ext: "jpeg"), "photo.jpeg")
+        XCTAssertEqual(RenamePlan.joinName(stem: "photo", ext: ""), "photo")
+    }
+}
+
+final class RenameRuleTests: XCTestCase {
+    func testReplaceHitsEveryOccurrence() {
+        let name = RenamePlan.newName(of: "photo.jpeg", rules: [.replace(find: "o", with: "a")], index: 0)
+        XCTAssertEqual(name, "phata.jpeg")
+    }
+
+    func testEmptyFindDoesNothing() {
+        let name = RenamePlan.newName(of: "photo.jpeg", rules: [.replace(find: "", with: "x")], index: 0)
+        XCTAssertEqual(name, "photo.jpeg")
+    }
+
+    func testRegexReplacesWithGroups() {
+        let name = RenamePlan.newName(
+            of: "IMG-2026-0042.jpg",
+            rules: [.regex(pattern: #"IMG-(\d+)-(\d+)"#, with: "$2-$1")],
+            index: 0
+        )
+        XCTAssertEqual(name, "0042-2026.jpg")
+    }
+
+    func testInvalidRegexIsSkippedNotFatal() {
+        let name = RenamePlan.newName(of: "photo.jpeg", rules: [.regex(pattern: "([", with: "x")], index: 0)
+        XCTAssertEqual(name, "photo.jpeg")
+    }
+
+    func testCaseStyles() {
+        XCTAssertEqual(RenamePlan.newName(of: "photo.jpeg", rules: [.changeCase(.upper)], index: 0), "PHOTO.jpeg")
+        XCTAssertEqual(RenamePlan.newName(of: "PHOTO.jpeg", rules: [.changeCase(.lower)], index: 0), "photo.jpeg")
+        XCTAssertEqual(RenamePlan.newName(of: "holiday photos.jpeg", rules: [.changeCase(.title)], index: 0), "Holiday Photos.jpeg")
+    }
+
+    func testAddTextOnBothSides() {
+        let name = RenamePlan.newName(of: "invoice.pdf", rules: [.addText(prefix: "2026-", suffix: "-paid")], index: 0)
+        XCTAssertEqual(name, "2026-invoice-paid.pdf")
+    }
+
+    func testNumberReplacesTrailingDigits() {
+        let rules: [RenameRule] = [.number(start: 1, padding: 4)]
+        XCTAssertEqual(RenamePlan.newName(of: "IMG_0042.jpg", rules: rules, index: 0), "IMG_0001.jpg")
+        XCTAssertEqual(RenamePlan.newName(of: "IMG_0042.jpg", rules: rules, index: 1), "IMG_0002.jpg")
+    }
+
+    func testNumberAppendsWhenThereAreNoDigits() {
+        let rules: [RenameRule] = [.number(start: 5, padding: 0)]
+        XCTAssertEqual(RenamePlan.newName(of: "photo.jpg", rules: rules, index: 0), "photo5.jpg")
+        XCTAssertEqual(RenamePlan.newName(of: "photo.jpg", rules: rules, index: 2), "photo7.jpg")
+    }
+
+    func testNumberReplacesOnlyTheLastRun() {
+        let name = RenamePlan.newName(of: "set2-part9.jpg", rules: [.number(start: 1, padding: 0)], index: 0)
+        XCTAssertEqual(name, "set2-part1.jpg")
+    }
+
+    func testRulesRunTopToBottom() {
+        let rules: [RenameRule] = [
+            .replace(find: "IMG", with: "photo"),
+            .changeCase(.lower),
+        ]
+        // The extension keeps its case: only the stem is renamed.
+        XCTAssertEqual(RenamePlan.newName(of: "IMG_0042.JPG", rules: rules, index: 0), "photo_0042.JPG")
+    }
+
+    func testExtensionNeverChanges() {
+        let rules: [RenameRule] = [.changeCase(.upper), .number(start: 1, padding: 0)]
+        let name = RenamePlan.newName(of: "quiet.MOV", rules: rules, index: 0)
+        XCTAssertEqual(name, "QUIET1.MOV")
+    }
+}
+
+final class RenameConflictTests: XCTestCase {
+    func testClashWithAFileThatStays() {
+        // b.txt is not selected at all: it keeps its name, so aiming at it
+        // clashes. (When b.txt itself is renamed away, its name frees up —
+        // that is the two-phase move's job.)
+        let clashes = RenamePlan.conflicts(
+            oldNames: ["a.txt"],
+            newNames: ["b.txt"],
+            folderNames: ["a.txt", "b.txt"]
+        )
+        XCTAssertEqual(clashes, [true])
+    }
+
+    func testClashWithAnUnchangedSelectionMember() {
+        // Both are selected, but only a.txt changes. b.txt keeps its name,
+        // so a.txt may not move into it. This is the case the two-phase
+        // rename cannot paper over: moveItem refuses to overwrite.
+        let clashes = RenamePlan.conflicts(
+            oldNames: ["a.txt", "b.txt"],
+            newNames: ["b.txt", "b.txt"],
+            folderNames: ["a.txt", "b.txt"]
+        )
+        XCTAssertEqual(clashes, [true, false])
+    }
+
+    func testSwapsAreFine() {
+        // a→b and b→a: both names free up, the two-phase move handles it.
+        let clashes = RenamePlan.conflicts(
+            oldNames: ["a.txt", "b.txt"],
+            newNames: ["b.txt", "a.txt"],
+            folderNames: ["a.txt", "b.txt"]
+        )
+        XCTAssertEqual(clashes, [false, false])
+    }
+
+    func testTwoItemsAimingForTheSameName() {
+        let clashes = RenamePlan.conflicts(
+            oldNames: ["a.txt", "b.txt"],
+            newNames: ["same.txt", "same.txt"],
+            folderNames: ["a.txt", "b.txt"]
+        )
+        XCTAssertEqual(clashes, [true, true])
+    }
+
+    func testUnchangedNameNeverClashes() {
+        let clashes = RenamePlan.conflicts(
+            oldNames: ["a.txt"],
+            newNames: ["a.txt"],
+            folderNames: ["a.txt"]
+        )
+        XCTAssertEqual(clashes, [false])
+    }
+
+    func testCaseOnlyClashCountsOnCaseInsensitiveSystems() {
+        // "b.txt" stays put. Aiming at "B.TXT" clashes with it, however
+        // the spelling differs.
+        let clashes = RenamePlan.conflicts(
+            oldNames: ["a.txt"],
+            newNames: ["B.TXT"],
+            folderNames: ["a.txt", "b.txt"]
+        )
+        XCTAssertEqual(clashes, [true])
+        // A case-only rename of the file itself is fine: nothing else took
+        // the name, and the two-phase move survives it.
+        let selfCase = RenamePlan.conflicts(
+            oldNames: ["a.txt"],
+            newNames: ["A.txt"],
+            folderNames: ["a.txt"]
+        )
+        XCTAssertEqual(selfCase, [false])
+    }
+}
